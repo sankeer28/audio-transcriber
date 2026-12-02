@@ -1,7 +1,10 @@
 """Simple desktop UI for the audio transcriber.
 
-Pick an input folder (or a single file), pick where the transcripts go, press
-Start. Progress and log output appear as the work happens.
+Pick an input folder (or one or more individual files), pick where the
+transcripts go, press Start. Progress and log output appear as the work happens.
+
+Several inputs are shown in the Input box separated by " ; " - you can also
+type or paste that form by hand.
 
 Run it with:  .venv\\Scripts\\pythonw.exe gui.py      (no console window)
           or  .venv\\Scripts\\python.exe gui.py       (keeps a console)
@@ -23,6 +26,7 @@ from tkinter import ttk, filedialog, messagebox
 HERE = os.path.dirname(os.path.abspath(__file__))
 MAIN = os.path.join(HERE, "main.py")
 MEDIA_EXT = (".pptx", ".mp3", ".mp4", ".docx")
+SEP = " ; "          # how several inputs are shown in the Input box
 
 # Lines main.py prints that we turn into progress
 RE_PERCENT = re.compile(r"(\d+)\s*%")
@@ -55,7 +59,9 @@ class TranscriberUI:
         btns = ttk.Frame(main)
         btns.grid(row=0, column=2, sticky="e", padx=(0, 10))
         ttk.Button(btns, text="Folder...", width=9, command=self.pick_in_folder).pack(side="left")
-        ttk.Button(btns, text="File...", width=8, command=self.pick_in_file).pack(side="left", padx=(4, 0))
+        ttk.Button(btns, text="Files...", width=8, command=self.pick_in_files).pack(side="left", padx=(4, 0))
+        ttk.Button(btns, text="Add files...", width=11,
+                   command=lambda: self.pick_in_files(add=True)).pack(side="left", padx=(4, 0))
 
         # --- output ---
         ttk.Label(main, text="Output").grid(row=1, column=0, sticky="w", **pad)
@@ -111,18 +117,34 @@ class TranscriberUI:
 
     # ---------- pickers ----------
     def pick_in_folder(self):
+        first = self._inputs()[0] if self._inputs() else HERE
         d = filedialog.askdirectory(title="Choose the folder with your videos/audio",
-                                    initialdir=self._start_dir(self.in_var.get()))
+                                    initialdir=self._start_dir(first))
         if d:
             self.in_var.set(os.path.normpath(d))
 
-    def pick_in_file(self):
-        f = filedialog.askopenfilename(
-            title="Choose a file to transcribe",
-            initialdir=self._start_dir(self.in_var.get()),
+    def pick_in_files(self, add=False):
+        """Pick one or more files (ctrl-click / shift-click in the dialog).
+
+        add=True keeps whatever is already in the Input box, so files from
+        different folders can be combined.
+        """
+        files = filedialog.askopenfilenames(
+            title="Choose files to transcribe (ctrl-click for several)",
+            initialdir=self._start_dir(self._inputs()[0] if self._inputs() else HERE),
             filetypes=[("Supported", "*.pptx *.mp3 *.mp4 *.docx"), ("All files", "*.*")])
-        if f:
-            self.in_var.set(os.path.normpath(f))
+        if not files:
+            return
+        picked = [os.path.normpath(f) for f in files]
+        current = self._inputs() if add else []
+        merged = current + [p for p in picked
+                            if os.path.normcase(p) not in
+                            {os.path.normcase(c) for c in current}]
+        self.in_var.set(SEP.join(merged))
+
+    def _inputs(self):
+        """The Input box as a list of paths."""
+        return [p.strip() for p in self.in_var.get().split(";") if p.strip()]
 
     def pick_out_folder(self):
         d = filedialog.askdirectory(title="Where should the transcripts go?",
@@ -158,23 +180,36 @@ class TranscriberUI:
 
     # ---------- run ----------
     def start(self):
-        src = self.in_var.get().strip()
+        sources = self._inputs()
         dst = self.out_var.get().strip()
-        if not os.path.exists(src):
-            messagebox.showerror("Input not found", f"Can't find:\n{src}")
+        if not sources:
+            messagebox.showerror("No input", "Choose a folder or some files to transcribe.")
             return
-        if os.path.isdir(src):
-            hits = [f for f in os.listdir(src) if f.lower().endswith(MEDIA_EXT)]
-            if not hits:
-                messagebox.showerror(
-                    "Nothing to do",
-                    f"No .pptx, .mp3, .mp4 or .docx files in:\n{src}")
-                return
+
+        missing = [s for s in sources if not os.path.exists(s)]
+        if missing:
+            messagebox.showerror("Input not found", "Can't find:\n" + "\n".join(missing))
+            return
+
+        # Count what will actually be processed, so an empty selection is caught here
+        work = 0
+        for s in sources:
+            if os.path.isdir(s):
+                work += len([f for f in os.listdir(s) if f.lower().endswith(MEDIA_EXT)])
+            elif s.lower().endswith(MEDIA_EXT):
+                work += 1
+        if work == 0:
+            messagebox.showerror(
+                "Nothing to do",
+                "No .pptx, .mp3, .mp4 or .docx files in your selection:\n"
+                + "\n".join(sources))
+            return
+
         if not dst:
             messagebox.showerror("No output folder", "Choose where the transcripts should go.")
             return
 
-        cmd = [sys.executable, "-u", MAIN, src, "-o", dst]
+        cmd = [sys.executable, "-u", MAIN, *sources, "-o", dst]
         if not self.clean_var.get():
             cmd.append("--no-clean")
         if self.backup_var.get():

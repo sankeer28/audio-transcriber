@@ -98,7 +98,7 @@ AUTO_CLEAN_TRANSCRIPTS = True   # Run clean_transcripts.py on each output file
 CLEAN_WRITE_BACKUP = False      # Keep a '<name>_backup.txt' of the raw transcript
 
 # 🖥️ Command line overrides (all optional - defaults come from the settings above)
-INPUT_PATH = PPTX_FOLDER
+INPUT_PATHS = [PPTX_FOLDER]
 
 def parse_args():
     ap = argparse.ArgumentParser(
@@ -106,13 +106,14 @@ def parse_args():
         epilog="Examples:\n"
                "  python main.py                        process the presentations/ folder\n"
                "  python main.py lecture.mp4            process one file\n"
+               "  python main.py a.mp4 b.mp4 slides.pptx   process several files\n"
                "  python main.py \"WEEK 1/videos\" -o \"WEEK 1\"\n"
                "  python main.py -i videos -o transcripts --engine faster-whisper",
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("input", nargs="?", default=None,
-                    help=f"file or folder to transcribe (default: {PPTX_FOLDER})")
-    ap.add_argument("-i", "--input", dest="input_opt", default=None,
-                    help="same as the positional argument")
+    ap.add_argument("input", nargs="*", default=None,
+                    help=f"one or more files/folders to transcribe (default: {PPTX_FOLDER})")
+    ap.add_argument("-i", "--input", dest="input_opt", nargs="+", default=None,
+                    help="same as the positional arguments")
     ap.add_argument("-o", "--output", default=None,
                     help=f"folder to write transcripts into (default: {OUTPUT_FOLDER})")
     ap.add_argument("--engine", choices=["auto", "whisper.cpp", "faster-whisper", "standard"],
@@ -127,7 +128,7 @@ def parse_args():
 # Only parse when run directly, so importing main.py from another script is safe
 if __name__ == "__main__":
     _args = parse_args()
-    INPUT_PATH = _args.input_opt or _args.input or PPTX_FOLDER
+    INPUT_PATHS = _args.input_opt or _args.input or [PPTX_FOLDER]
     if _args.output:
         OUTPUT_FOLDER = _args.output
     if _args.engine:
@@ -140,7 +141,7 @@ if __name__ == "__main__":
         CLEAN_WRITE_BACKUP = True
 
 # Only auto-create the default input folder; never turn a given path into one
-if INPUT_PATH == PPTX_FOLDER:
+if INPUT_PATHS == [PPTX_FOLDER]:
     os.makedirs(PPTX_FOLDER, exist_ok=True)
 os.makedirs(OUTPUT_FOLDER, exist_ok=True)
 
@@ -845,37 +846,54 @@ def process_one(path):
     handler(path)
     return True
 
+def collect_files(paths):
+    """Turn a mix of files and folders into one ordered, de-duplicated file list.
+
+    A folder contributes its supported files grouped by extension (same order
+    as HANDLERS, as before); a file is taken as-is. The same file given twice
+    - or given directly and via its folder - is only processed once.
+    """
+    files, seen = [], set()
+
+    def add(path):
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            files.append(path)
+
+    for path in paths:
+        if os.path.isfile(path):
+            add(path)
+        elif os.path.isdir(path):
+            entries = sorted(os.listdir(path))
+            for ext in HANDLERS:
+                for name in entries:
+                    if name.lower().endswith(ext):
+                        add(os.path.join(path, name))
+        else:
+            print(f"[!] Input not found: {path}")
+    return files
+
 def main():
-    # A single file was given - just do that one
-    if os.path.isfile(INPUT_PATH):
-        print(f"[Files] Processing 1 file -> {OUTPUT_FOLDER}")
-        print(f"[Files] Total: 1")
-        process_one(INPUT_PATH)
-        return
-
-    if not os.path.isdir(INPUT_PATH):
-        print(f"[!] Input not found: {INPUT_PATH}")
-        return
-
-    # Scan the folder for all supported file types
-    entries = sorted(os.listdir(INPUT_PATH))
-    by_type = {ext: [f for f in entries if f.lower().endswith(ext)]
-               for ext in HANDLERS}
-
-    total_files = sum(len(v) for v in by_type.values())
-    if total_files == 0:
+    files = collect_files(INPUT_PATHS)
+    if not files:
         supported = ", ".join(sorted(HANDLERS))
-        print(f"[!] No {supported} files found in {INPUT_PATH}")
+        where = ", ".join(INPUT_PATHS)
+        print(f"[!] No {supported} files found in {where}")
         return
 
-    breakdown = ", ".join(f"{len(by_type[ext])} {ext.lstrip('.').upper()}"
-                          for ext in HANDLERS)
-    print(f"[Files] Found {breakdown} files in {INPUT_PATH} -> {OUTPUT_FOLDER}")
-    print(f"[Files] Total: {total_files}")
+    counts = {}
+    for f in files:
+        ext = os.path.splitext(f)[1].lower()
+        counts[ext] = counts.get(ext, 0) + 1
+    breakdown = ", ".join(f"{counts[ext]} {ext.lstrip('.').upper()}"
+                          for ext in HANDLERS if ext in counts)
+    where = INPUT_PATHS[0] if len(INPUT_PATHS) == 1 else f"{len(INPUT_PATHS)} selected paths"
+    print(f"[Files] Found {breakdown} files in {where} -> {OUTPUT_FOLDER}")
+    print(f"[Files] Total: {len(files)}")
 
-    for ext in HANDLERS:
-        for file in by_type[ext]:
-            process_one(os.path.join(INPUT_PATH, file))
+    for file in files:
+        process_one(file)
 
 if __name__ == "__main__":
     main()
